@@ -16,6 +16,9 @@
     knownIndex: null, // null => live (Now)
     graphData: null,
     nodePositions: new Map(),
+    manualNodeIds: new Set(),
+    needsAutoFit: true,
+    edgeLabelMode: "auto", // "auto" | "all" | "off"
     selectedEntityId: null,
     activeTab: "inspector",
     conflictFilter: "actionable",
@@ -43,6 +46,7 @@
     graphEmpty: document.getElementById("graph-empty"),
     graphEmptyTitle: document.getElementById("graph-empty-title"),
     graphEmptyBody: document.getElementById("graph-empty-body"),
+    edgeLabelsBtn: document.getElementById("edge-labels-btn"),
     zoomInBtn: document.getElementById("zoom-in-btn"),
     zoomOutBtn: document.getElementById("zoom-out-btn"),
     zoomResetBtn: document.getElementById("zoom-reset-btn"),
@@ -278,6 +282,145 @@
     );
   }
 
+  function nodeRadius(node) {
+    return Math.min(28, 16 + Math.min(node.degree || 0, 6) * 1.6);
+  }
+
+  function nodeBoxHalfExtents(node) {
+    const r = nodeRadius(node);
+    const nameLen = (node.canonical_name || "").length;
+    const typeLen = (node.entity_type || "").length;
+    const labelW = Math.max(96, Math.min(210, Math.max(nameLen * 7.4, typeLen * 6.2) + 28));
+    return {
+      r,
+      hw: Math.max(r + 14, labelW / 2 + 10),
+      topH: r + 14,
+      botH: r + 40,
+    };
+  }
+
+  function rectsOverlap(a, b, pad = 0) {
+    return !(
+      a.x2 + pad <= b.x1 ||
+      b.x2 + pad <= a.x1 ||
+      a.y2 + pad <= b.y1 ||
+      b.y2 + pad <= a.y1
+    );
+  }
+
+  function resolveNodeOverlaps(nodes, positions) {
+    if (nodes.length <= 1) return;
+    const boxes = nodes.map((node) => ({
+      id: node.id,
+      pinned: state.manualNodeIds.has(node.id),
+      ...nodeBoxHalfExtents(node),
+    }));
+
+    for (let iter = 0; iter < 55; iter += 1) {
+      let moved = false;
+      for (let i = 0; i < boxes.length; i += 1) {
+        const a = boxes[i];
+        const pa = positions.get(a.id);
+        if (!pa) continue;
+        for (let j = i + 1; j < boxes.length; j += 1) {
+          const b = boxes[j];
+          const pb = positions.get(b.id);
+          if (!pb) continue;
+          if (a.pinned && b.pinned) continue;
+
+          const minDx = a.hw + b.hw;
+          const minDy = (a.botH + b.topH + a.topH + b.botH) / 2;
+          let dx = pa.x - pb.x;
+          let dy = pa.y - pb.y;
+
+          const overlapX = minDx - Math.abs(dx);
+          const overlapY = minDy - Math.abs(dy);
+          if (overlapX > 0 && overlapY > 0) {
+            if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
+              const angle = ((i * 37 + j * 53) % 360) * (Math.PI / 180);
+              dx = Math.cos(angle);
+              dy = Math.sin(angle);
+            }
+            // Push apart along the shallower overlap axis with gentle diagonal damping
+            let shiftX = 0;
+            let shiftY = 0;
+            if (overlapX < overlapY) {
+              shiftX = (dx >= 0 ? 1 : -1) * (overlapX + 4);
+              shiftY = (dy >= 0 ? 1 : -1) * Math.min(overlapY * 0.12, 8);
+            } else {
+              shiftY = (dy >= 0 ? 1 : -1) * (overlapY + 4);
+              shiftX = (dx >= 0 ? 1 : -1) * Math.min(overlapX * 0.12, 8);
+            }
+
+            if (a.pinned) {
+              pb.x -= shiftX;
+              pb.y -= shiftY;
+            } else if (b.pinned) {
+              pa.x += shiftX;
+              pa.y += shiftY;
+            } else {
+              pa.x += shiftX * 0.52;
+              pa.y += shiftY * 0.52;
+              pb.x -= shiftX * 0.52;
+              pb.y -= shiftY * 0.52;
+            }
+            moved = true;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
+  function fitGraphToView(nodes) {
+    if (!nodes || !nodes.length) {
+      state.zoom = 1;
+      state.pan = { x: 0, y: 0 };
+      applyViewportTransform();
+      return;
+    }
+    const rect = els.canvasWrap.getBoundingClientRect();
+    const viewW = Math.max(rect.width || 760, 320);
+    const viewH = Math.max(rect.height || 460, 260);
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    for (const node of nodes) {
+      const p = state.nodePositions.get(node.id);
+      if (!p) continue;
+      const ext = nodeBoxHalfExtents(node);
+      minX = Math.min(minX, p.x - ext.hw);
+      maxX = Math.max(maxX, p.x + ext.hw);
+      minY = Math.min(minY, p.y - ext.topH);
+      maxY = Math.max(maxY, p.y + ext.botH);
+    }
+
+    if (!Number.isFinite(minX)) return;
+    const pad = 28;
+    const contentW = Math.max(maxX - minX, 140);
+    const contentH = Math.max(maxY - minY, 100);
+    const scaleX = (viewW - pad * 2) / contentW;
+    const scaleY = (viewH - pad * 2) / contentH;
+    const zoom = Math.max(0.22, Math.min(1.15, Math.min(scaleX, scaleY)));
+
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    state.zoom = zoom;
+    state.pan = {
+      x: viewW / 2 - cx * zoom,
+      y: viewH / 2 - cy * zoom,
+    };
+    applyViewportTransform();
+  }
+
+  function truncateLabel(text, maxLen = 28) {
+    if (!text || text.length <= maxLen) return text || "";
+    return `${text.slice(0, maxLen - 1)}…`;
+  }
+
   function renderGraph(data) {
     state.graphData = data;
     const rect = els.canvasWrap.getBoundingClientRect();
@@ -300,57 +443,179 @@
     els.inboxBadge.classList.toggle("has-open", openInbox > 0);
     els.tabInboxCount.classList.toggle("has-open", openInbox > 0);
 
-    // Preserve user-dragged coordinates when nodes persist across time-travel steps
+    const nodes = data.nodes || [];
+    const edges = data.edges || [];
+
+    // Scale virtual canvas proportionally to entity count so dense graphs never crush together
+    const n = nodes.length;
+    const worldW = Math.max(width * 1.05, Math.ceil(Math.sqrt(Math.max(n, 1)) * 285));
+    const worldH = Math.max(height * 1.05, Math.ceil(Math.sqrt(Math.max(n, 1)) * 210));
+
+    // Preserve user-dragged or existing coordinates across time-travel steps; de-overlap new layouts
     const nextPositions = new Map();
-    for (const node of data.nodes || []) {
+    let hasNewNodes = false;
+    for (const node of nodes) {
       const existing = state.nodePositions.get(node.id);
       if (existing) {
         nextPositions.set(node.id, existing);
       } else {
+        hasNewNodes = true;
         nextPositions.set(node.id, {
-          x: node.x * width,
-          y: node.y * height,
+          x: node.x * worldW,
+          y: node.y * worldH,
         });
       }
+    }
+    if (hasNewNodes && !state.draggingNode) {
+      resolveNodeOverlaps(nodes, nextPositions);
     }
     state.nodePositions = nextPositions;
 
     els.graphEdges.replaceChildren();
     els.graphNodes.replaceChildren();
 
-    if (!data.nodes || data.nodes.length === 0) {
+    if (!nodes.length) {
       els.graphEmpty.hidden = false;
       return;
     }
     els.graphEmpty.hidden = true;
 
+    // Build focus set when an entity is selected
+    const selectedId = state.selectedEntityId;
+    const hasActiveSelection =
+      Boolean(selectedId) && nodes.some((nd) => nd.id === selectedId);
+    const focusedNodeIds = new Set();
+    const focusedEdgeIds = new Set();
+    if (hasActiveSelection) {
+      focusedNodeIds.add(selectedId);
+      for (const edge of edges) {
+        if (edge.source === selectedId || edge.target === selectedId) {
+          focusedEdgeIds.add(edge.claim_id);
+          focusedNodeIds.add(edge.source);
+          focusedNodeIds.add(edge.target);
+        }
+      }
+    }
+
+    // Collect node bounding boxes so edge labels avoid sitting on top of nodes
+    const nodeBoxById = new Map();
+    const obstacleBoxes = [];
+    for (const node of nodes) {
+      const p = state.nodePositions.get(node.id);
+      if (!p) continue;
+      const ext = nodeBoxHalfExtents(node);
+      const box = {
+        x1: p.x - ext.hw * 0.88,
+        y1: p.y - ext.topH,
+        x2: p.x + ext.hw * 0.88,
+        y2: p.y + ext.botH,
+      };
+      nodeBoxById.set(node.id, ext);
+      obstacleBoxes.push(box);
+    }
+
     // Group parallel edges between same (source, target) to fan curves cleanly
     const pairCounts = new Map();
-    for (const edge of data.edges || []) {
+    const sourceSpokeCounts = new Map();
+    for (const edge of edges) {
       const pairKey = `${edge.source}::${edge.target}`;
       pairCounts.set(pairKey, (pairCounts.get(pairKey) || 0) + 1);
+      sourceSpokeCounts.set(edge.source, (sourceSpokeCounts.get(edge.source) || 0) + 1);
     }
     const pairSeen = new Map();
+    const sourceSpokeSeen = new Map();
 
-    for (const edge of data.edges || []) {
-      const p1 = state.nodePositions.get(edge.source);
-      const p2 = state.nodePositions.get(edge.target);
-      if (!p1 || !p2) continue;
-
+    // Prioritize selected & disputed edge labels so they win label slots first
+    const preparedEdges = edges.map((edge) => {
       const pairKey = `${edge.source}::${edge.target}`;
       const totalInPair = pairCounts.get(pairKey) || 1;
       const idxInPair = pairSeen.get(pairKey) || 0;
       pairSeen.set(pairKey, idxInPair + 1);
 
-      const g = svgEl("g", { class: "graph-edge", "data-claim-id": edge.claim_id });
-      const { d, labelX, labelY } = computeEdgeGeometry(p1, p2, idxInPair, totalInPair);
+      const spokeIdx = sourceSpokeSeen.get(edge.source) || 0;
+      sourceSpokeSeen.set(edge.source, spokeIdx + 1);
+      const spokeTotal = sourceSpokeCounts.get(edge.source) || 1;
 
-      const statusClass =
-        edge.status === "disputed" || edge.has_conflict
-          ? "is-disputed"
-          : edge.status === "superseded"
-            ? "is-superseded"
-            : "is-active";
+      const isFocused = focusedEdgeIds.has(edge.claim_id);
+      const isDisputed = edge.status === "disputed" || edge.has_conflict;
+      const priority = (isFocused ? 4 : 0) + (isDisputed ? 2 : 0);
+
+      return { edge, idxInPair, totalInPair, spokeIdx, spokeTotal, isFocused, isDisputed, priority };
+    });
+
+    const placedLabelBoxes = [];
+    const labelVisibility = new Map();
+    const sortedForLabels = [...preparedEdges].sort((a, b) => b.priority - a.priority);
+    const denseEdgeGraph = edges.length > 18;
+
+    for (const item of sortedForLabels) {
+      const { edge, idxInPair, totalInPair, spokeIdx, spokeTotal, isFocused, isDisputed } = item;
+      const p1 = state.nodePositions.get(edge.source);
+      const p2 = state.nodePositions.get(edge.target);
+      if (!p1 || !p2) continue;
+
+      const r1 = (nodeBoxById.get(edge.source) || { r: 22 }).r;
+      const r2 = (nodeBoxById.get(edge.target) || { r: 22 }).r;
+      const geom = computeEdgeGeometry(p1, p2, idxInPair, totalInPair, spokeIdx, spokeTotal, r1, r2);
+      item.geom = geom;
+
+      const qualKeys = Object.keys(edge.qualifiers || {});
+      const fullLabel = qualKeys.length
+        ? `${edge.predicate} [${qualKeys.map((k) => `${k}=${edge.qualifiers[k]}`).join(",")}]`
+        : edge.predicate;
+      const shortLabel = truncateLabel(fullLabel, 28);
+      const approxW = Math.min(200, shortLabel.length * 6.3 + 12);
+      item.fullLabel = fullLabel;
+      item.shortLabel = shortLabel;
+      item.approxW = approxW;
+
+      if (state.edgeLabelMode === "off") {
+        labelVisibility.set(edge.claim_id, false);
+        continue;
+      }
+      if (state.edgeLabelMode === "all") {
+        labelVisibility.set(edge.claim_id, true);
+        continue;
+      }
+
+      // Auto mode: always show focused labels; otherwise place only when collision-free
+      const box = {
+        x1: geom.labelX - approxW / 2,
+        y1: geom.labelY - 9,
+        x2: geom.labelX + approxW / 2,
+        y2: geom.labelY + 9,
+      };
+      const hitsLabel = placedLabelBoxes.some((b) => rectsOverlap(box, b, 4));
+      const hitsNode = obstacleBoxes.some((b) => rectsOverlap(box, b, 2));
+
+      if (isFocused || (!hitsLabel && !hitsNode && (!denseEdgeGraph || isDisputed || placedLabelBoxes.length < 18))) {
+        placedLabelBoxes.push(box);
+        labelVisibility.set(edge.claim_id, true);
+      } else {
+        labelVisibility.set(edge.claim_id, false);
+      }
+    }
+
+    for (const item of preparedEdges) {
+      const { edge, geom, fullLabel, shortLabel, approxW, isFocused, isDisputed } = item;
+      if (!geom) continue;
+
+      const edgeClasses = ["graph-edge"];
+      if (!labelVisibility.get(edge.claim_id)) edgeClasses.push("label-hidden");
+      if (hasActiveSelection) {
+        edgeClasses.push(isFocused ? "is-focused" : "is-dimmed");
+      }
+
+      const g = svgEl("g", { class: edgeClasses.join(" "), "data-claim-id": edge.claim_id });
+      const titleEl = svgEl("title", {});
+      titleEl.textContent = `${edge.source_name} — ${fullLabel} -> ${edge.target_name}`;
+      g.appendChild(titleEl);
+
+      const statusClass = isDisputed
+        ? "is-disputed"
+        : edge.status === "superseded"
+          ? "is-superseded"
+          : "is-active";
       const markerId =
         statusClass === "is-disputed"
           ? "arrow-disputed"
@@ -358,33 +623,28 @@
             ? "arrow-superseded"
             : "arrow-active";
 
-      const hit = svgEl("path", { d, class: "edge-hit" });
+      const hit = svgEl("path", { d: geom.d, class: "edge-hit" });
       const path = svgEl("path", {
-        d,
+        d: geom.d,
         class: `edge-path ${statusClass}`,
         "marker-end": `url(#${markerId})`,
       });
 
-      const qualKeys = Object.keys(edge.qualifiers || {});
-      const labelText = qualKeys.length
-        ? `${edge.predicate} [${qualKeys.map((k) => `${k}=${edge.qualifiers[k]}`).join(",")}]`
-        : edge.predicate;
-      const approxW = Math.min(220, labelText.length * 6.4 + 12);
       const rectBg = svgEl("rect", {
-        x: labelX - approxW / 2,
-        y: labelY - 9,
+        x: geom.labelX - approxW / 2,
+        y: geom.labelY - 9,
         width: approxW,
         height: 17,
         rx: 3,
         class: "edge-label-bg",
       });
       const text = svgEl("text", {
-        x: labelX,
-        y: labelY + 3,
+        x: geom.labelX,
+        y: geom.labelY + 3,
         "text-anchor": "middle",
         class: "edge-label",
       });
-      text.textContent = labelText;
+      text.textContent = shortLabel;
 
       const openTrace = (ev) => {
         ev.stopPropagation();
@@ -397,13 +657,14 @@
       els.graphEdges.appendChild(g);
     }
 
-    for (const node of data.nodes || []) {
+    for (const node of nodes) {
       const pos = state.nodePositions.get(node.id);
       if (!pos) continue;
-      const radius = Math.min(30, 17 + Math.min(node.degree || 0, 6) * 1.8);
+      const radius = nodeRadius(node);
       const classes = ["graph-node"];
       if (node.has_open_conflict) classes.push("has-conflict");
       if (node.id === state.selectedEntityId) classes.push("is-selected");
+      if (hasActiveSelection && !focusedNodeIds.has(node.id)) classes.push("is-dimmed");
 
       const g = svgEl("g", {
         class: classes.join(" "),
@@ -459,38 +720,56 @@
       els.graphNodes.appendChild(g);
     }
 
-    applyViewportTransform();
+    if (state.needsAutoFit) {
+      state.needsAutoFit = false;
+      fitGraphToView(nodes);
+    } else {
+      applyViewportTransform();
+    }
   }
 
-  function computeEdgeGeometry(p1, p2, idxInPair, totalInPair) {
+  function computeEdgeGeometry(
+    p1,
+    p2,
+    idxInPair,
+    totalInPair,
+    spokeIdx = 0,
+    spokeTotal = 1,
+    r1 = 22,
+    r2 = 22
+  ) {
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
     const dist = Math.hypot(dx, dy) || 1;
-    const nodePad = 24;
-    const sx = p1.x + (dx / dist) * nodePad;
-    const sy = p1.y + (dy / dist) * nodePad;
-    const ex = p2.x - (dx / dist) * (nodePad + 4);
-    const ey = p2.y - (dy / dist) * (nodePad + 4);
+    const sx = p1.x + (dx / dist) * (r1 + 4);
+    const sy = p1.y + (dy / dist) * (r1 + 4);
+    const ex = p2.x - (dx / dist) * (r2 + 8);
+    const ey = p2.y - (dy / dist) * (r2 + 8);
+
+    // Stagger label positions along high-degree hub spokes so labels don't cluster at one ring
+    const tPattern = [0.5, 0.38, 0.64];
+    const t = spokeTotal > 4 ? tPattern[spokeIdx % tPattern.length] : 0.5;
 
     if (totalInPair === 1) {
       return {
         d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`,
-        labelX: (sx + ex) / 2,
-        labelY: (sy + ey) / 2 - 6,
+        labelX: sx + (ex - sx) * t,
+        labelY: sy + (ey - sy) * t - 6,
       };
     }
 
-    const offsetStep = 34;
+    const offsetStep = 40;
     const curveOffset = (idxInPair - (totalInPair - 1) / 2) * offsetStep;
     const nx = -dy / dist;
     const ny = dx / dist;
     const cx = (sx + ex) / 2 + nx * curveOffset;
     const cy = (sy + ey) / 2 + ny * curveOffset;
 
+    const u = 1 - t;
     return {
       d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`,
-      labelX: 0.25 * sx + 0.5 * cx + 0.25 * ex,
-      labelY: 0.25 * sy + 0.5 * cy + 0.25 * ey,
+      labelX: u * u * sx + 2 * u * t * cx + t * t * ex,
+      labelY: u * u * sy + 2 * u * t * cy + t * t * ey,
     };
   }
 
@@ -552,9 +831,7 @@
   async function selectEntity(entityId) {
     state.selectedEntityId = entityId;
     if (state.graphData) {
-      for (const g of els.graphNodes.querySelectorAll(".graph-node")) {
-        g.classList.toggle("is-selected", g.getAttribute("data-entity-id") === entityId);
-      }
+      renderGraph(state.graphData);
     }
 
     const params = new URLSearchParams({
@@ -985,6 +1262,8 @@
     if (!keepSelection) {
       state.selectedEntityId = null;
       state.nodePositions.clear();
+      state.manualNodeIds.clear();
+      state.needsAutoFit = true;
       els.inspectorContent.hidden = true;
       els.inspectorEmpty.hidden = false;
       els.markdownContent.hidden = true;
@@ -1004,6 +1283,7 @@
       state.namespace = els.namespaceSelect.value;
       state.pan = { x: 0, y: 0 };
       state.zoom = 1;
+      state.needsAutoFit = true;
       refreshAllForNamespace({ keepSelection: false }).catch((err) => showToast(err.message, true));
     });
 
@@ -1012,6 +1292,9 @@
       ev.preventDefault();
       state.query = els.queryInput.value.trim();
       els.clearQueryBtn.hidden = !state.query;
+      state.nodePositions.clear();
+      state.manualNodeIds.clear();
+      state.needsAutoFit = true;
       refreshGraphAndSelection();
     });
 
@@ -1019,6 +1302,9 @@
       els.queryInput.value = "";
       state.query = "";
       els.clearQueryBtn.hidden = true;
+      state.nodePositions.clear();
+      state.manualNodeIds.clear();
+      state.needsAutoFit = true;
       refreshGraphAndSelection();
     });
 
@@ -1128,33 +1414,49 @@
       refreshGraphAndSelection();
     });
 
-    // Zoom & pan + node dragging
+    // Edge label density toggle + Zoom & pan + node dragging
+    if (els.edgeLabelsBtn) {
+      els.edgeLabelsBtn.addEventListener("click", () => {
+        const order = ["auto", "all", "off"];
+        const labels = { auto: "Labels: Auto", all: "Labels: All", off: "Labels: Off" };
+        const next = order[(order.indexOf(state.edgeLabelMode) + 1) % order.length];
+        state.edgeLabelMode = next;
+        els.edgeLabelsBtn.textContent = labels[next];
+        if (state.graphData) renderGraph(state.graphData);
+      });
+    }
+
     els.zoomInBtn.addEventListener("click", () => {
-      state.zoom = Math.min(2.4, state.zoom * 1.18);
+      state.zoom = Math.min(3.0, state.zoom * 1.2);
       applyViewportTransform();
     });
     els.zoomOutBtn.addEventListener("click", () => {
-      state.zoom = Math.max(0.45, state.zoom / 1.18);
+      state.zoom = Math.max(0.18, state.zoom / 1.2);
       applyViewportTransform();
     });
     els.zoomResetBtn.addEventListener("click", () => {
-      state.zoom = 1;
-      state.pan = { x: 0, y: 0 };
       state.nodePositions.clear();
+      state.manualNodeIds.clear();
+      state.needsAutoFit = true;
       if (state.graphData) {
         renderGraph(state.graphData);
       } else {
+        state.zoom = 1;
+        state.pan = { x: 0, y: 0 };
         applyViewportTransform();
       }
     });
 
     els.canvasWrap.addEventListener("pointerdown", (ev) => {
       if (state.draggingNode) return;
+      const onBackground = ev.target === els.canvasWrap || ev.target === els.graphSvg;
       state.panning = {
         startX: ev.clientX,
         startY: ev.clientY,
         origPanX: state.pan.x,
         origPanY: state.pan.y,
+        moved: false,
+        onBackground,
       };
       els.canvasWrap.classList.add("is-panning");
     });
@@ -1163,15 +1465,21 @@
       if (state.draggingNode) {
         const dx = (ev.clientX - state.draggingNode.startClientX) / state.zoom;
         const dy = (ev.clientY - state.draggingNode.startClientY) / state.zoom;
-        if (Math.hypot(dx, dy) > 3) state.draggingNode.moved = true;
+        if (Math.hypot(dx, dy) > 3) {
+          state.draggingNode.moved = true;
+          state.manualNodeIds.add(state.draggingNode.id);
+        }
         state.nodePositions.set(state.draggingNode.id, {
           x: state.draggingNode.origX + dx,
           y: state.draggingNode.origY + dy,
         });
         if (state.graphData) renderGraph(state.graphData);
       } else if (state.panning) {
-        state.pan.x = state.panning.origPanX + (ev.clientX - state.panning.startX);
-        state.pan.y = state.panning.origPanY + (ev.clientY - state.panning.startY);
+        const dx = ev.clientX - state.panning.startX;
+        const dy = ev.clientY - state.panning.startY;
+        if (Math.hypot(dx, dy) > 4) state.panning.moved = true;
+        state.pan.x = state.panning.origPanX + dx;
+        state.pan.y = state.panning.origPanY + dy;
         applyViewportTransform();
       }
     });
@@ -1185,8 +1493,13 @@
         }
       }
       if (state.panning) {
+        const panned = state.panning;
         state.panning = null;
         els.canvasWrap.classList.remove("is-panning");
+        if (!panned.moved && panned.onBackground && state.selectedEntityId && state.graphData) {
+          state.selectedEntityId = null;
+          renderGraph(state.graphData);
+        }
       }
     });
 
@@ -1194,8 +1507,17 @@
       "wheel",
       (ev) => {
         ev.preventDefault();
-        const factor = ev.deltaY < 0 ? 1.08 : 0.92;
-        state.zoom = Math.max(0.45, Math.min(2.4, state.zoom * factor));
+        const factor = ev.deltaY < 0 ? 1.1 : 0.91;
+        const nextZoom = Math.max(0.18, Math.min(3.0, state.zoom * factor));
+        const rect = els.canvasWrap.getBoundingClientRect();
+        const mouseX = ev.clientX - rect.left;
+        const mouseY = ev.clientY - rect.top;
+        // Zoom smoothly around cursor position
+        const worldX = (mouseX - state.pan.x) / state.zoom;
+        const worldY = (mouseY - state.pan.y) / state.zoom;
+        state.zoom = nextZoom;
+        state.pan.x = mouseX - worldX * nextZoom;
+        state.pan.y = mouseY - worldY * nextZoom;
         applyViewportTransform();
       },
       { passive: false }

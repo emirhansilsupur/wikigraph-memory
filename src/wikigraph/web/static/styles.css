@@ -441,7 +441,7 @@ button:focus-visible {
 }
 
 .edge-label-bg {
-  fill: rgba(255, 255, 255, 0.92);
+  fill: rgba(255, 255, 255, 0.94);
   stroke: var(--border);
   stroke-width: 0.75;
 }
@@ -453,8 +453,46 @@ button:focus-visible {
   pointer-events: none;
 }
 
+.graph-edge {
+  transition: opacity 0.14s ease;
+}
+
+.graph-edge.label-hidden .edge-label-bg,
+.graph-edge.label-hidden .edge-label {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.graph-edge:hover .edge-label-bg,
+.graph-edge:hover .edge-label,
+.graph-edge.is-focused .edge-label-bg,
+.graph-edge.is-focused .edge-label {
+  opacity: 1;
+}
+
+.graph-edge.is-focused .edge-path {
+  stroke-width: 2.5;
+}
+
+.graph-edge.is-dimmed {
+  opacity: 0.2;
+}
+
+.graph-edge.is-dimmed:hover {
+  opacity: 1;
+}
+
 .graph-node {
   cursor: pointer;
+  transition: opacity 0.14s ease;
+}
+
+.graph-node.is-dimmed {
+  opacity: 0.28;
+}
+
+.graph-node.is-dimmed:hover {
+  opacity: 1;
 }
 
 .node-circle {
@@ -484,6 +522,10 @@ button:focus-visible {
   font-size: 12.5px;
   font-weight: 600;
   fill: var(--ink);
+  paint-order: stroke;
+  stroke: var(--canvas);
+  stroke-width: 4px;
+  stroke-linejoin: round;
   pointer-events: none;
 }
 
@@ -491,6 +533,10 @@ button:focus-visible {
   font-family: var(--font-mono);
   font-size: 10px;
   fill: var(--ink-muted);
+  paint-order: stroke;
+  stroke: var(--canvas);
+  stroke-width: 3px;
+  stroke-linejoin: round;
   pointer-events: none;
 }
 

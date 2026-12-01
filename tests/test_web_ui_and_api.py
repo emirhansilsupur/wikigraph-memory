@@ -364,3 +364,40 @@ async def test_web_api_enforces_zero_redaction_leak(tmp_path: Path) -> None:
         # Direct claim trace & redacted-only entity inspect must return 404
         assert client.get(f"/api/claims/{secret_claim_id}").status_code == 404
         assert client.get(f"/api/entities/{secret_entity.id}", params={"namespace": "sec"}).status_code == 404
+
+
+def test_deterministic_layout_separates_dense_hub_and_components() -> None:
+    """Dense hub graphs and disconnected clusters must never stack nodes on identical points."""
+    import math
+
+    import networkx as nx
+
+    from wikigraph.web.api import _compute_deterministic_layout
+
+    g = nx.MultiDiGraph()
+    g.add_node("hub")
+    for idx in range(22):
+        leaf = f"leaf_{idx:02d}"
+        g.add_node(leaf)
+        g.add_edge("hub", leaf)
+    # Add a second disconnected component
+    g.add_edge("svc_a", "svc_b")
+    g.add_edge("svc_b", "svc_c")
+
+    coords_1 = _compute_deterministic_layout(g)
+    coords_2 = _compute_deterministic_layout(g)
+    assert coords_1 == coords_2
+    assert len(coords_1) == 26
+
+    # All normalized coordinates stay cleanly within bounds and maintain pairwise separation
+    items = list(coords_1.items())
+    for _, (x, y) in items:
+        assert 0.05 <= x <= 0.95
+        assert 0.05 <= y <= 0.95
+
+    min_dist = min(
+        math.hypot(x1 - x2, y1 - y2)
+        for i, (_, (x1, y1)) in enumerate(items)
+        for _, (x2, y2) in items[i + 1 :]
+    )
+    assert min_dist >= 0.06, f"Nodes overlapped in dense layout: min_dist={min_dist:.4f}"

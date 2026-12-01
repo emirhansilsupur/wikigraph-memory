@@ -56,49 +56,85 @@ class WikiExportBody(BaseModel):
     known_at: str | None = None
 
 
-def _compute_deterministic_layout(graph: nx.MultiDiGraph) -> dict[str, tuple[float, float]]:
-    """Compute deterministic [0.08, 0.92] normalized 2D coordinates without requiring NumPy/SciPy."""
-    nodes = sorted(graph.nodes())
-    n = len(nodes)
-    if n == 0:
+def _layout_component(
+    graph: nx.MultiDiGraph,
+    comp_nodes: list[str],
+) -> dict[str, list[float]]:
+    """Compute a deterministic, collision-free 2D layout for one connected component."""
+    m = len(comp_nodes)
+    if m == 0:
         return {}
-    if n == 1:
-        return {nodes[0]: (0.5, 0.5)}
+    if m == 1:
+        return {comp_nodes[0]: [0.0, 0.0]}
+    if m == 2:
+        ordered = sorted(comp_nodes, key=lambda nid: (-int(graph.degree(nid)), nid))
+        return {ordered[0]: [-0.9, 0.0], ordered[1]: [0.9, 0.0]}
 
-    # Start on a deterministic circle ordered by degree descending then ID so hubs spread cleanly
-    ordered = sorted(nodes, key=lambda nid: (-int(graph.degree(nid)), nid))
+    # Sort by degree descending so primary hubs sit at the center and leaves fan out cleanly
+    ordered = sorted(comp_nodes, key=lambda nid: (-int(graph.degree(nid)), nid))
     pos: dict[str, list[float]] = {}
-    for idx, nid in enumerate(ordered):
-        angle = (2.0 * math.pi * idx) / n - math.pi / 2.0
-        radius = 0.34 if n > 2 else 0.24
-        pos[nid] = [0.5 + radius * math.cos(angle), 0.5 + radius * math.sin(angle)]
 
-    # Build unique undirected adjacency pairs for spring attraction
+    top_deg = int(graph.degree(ordered[0]))
+    is_hub_dominated = m >= 5 and top_deg >= max(3, int(m * 0.45))
+
+    if is_hub_dominated:
+        # Place primary hub at center and distribute remaining nodes across staggered concentric rings
+        pos[ordered[0]] = [0.0, 0.0]
+        rest = ordered[1:]
+        ring_idx = 0
+        cursor = 0
+        while cursor < len(rest):
+            ring_capacity = 8 + ring_idx * 6
+            ring_slice = rest[cursor : cursor + ring_capacity]
+            radius = 1.45 + ring_idx * 1.25
+            phase = (math.pi / max(len(ring_slice), 1)) if ring_idx % 2 == 1 else 0.0
+            for i, nid in enumerate(ring_slice):
+                angle = (2.0 * math.pi * i) / len(ring_slice) - math.pi / 2.0 + phase
+                pos[nid] = [radius * math.cos(angle) * 1.18, radius * math.sin(angle)]
+            cursor += len(ring_slice)
+            ring_idx += 1
+    else:
+        # Multi-ring radial seed to avoid single-ring crowding on medium/large components
+        ring_idx = 0
+        cursor = 0
+        while cursor < m:
+            ring_capacity = min(m - cursor, 10 + ring_idx * 8)
+            ring_slice = ordered[cursor : cursor + ring_capacity]
+            radius = 1.15 + ring_idx * 1.25
+            phase = (math.pi / max(len(ring_slice), 1)) if ring_idx % 2 == 1 else 0.0
+            for i, nid in enumerate(ring_slice):
+                angle = (2.0 * math.pi * i) / len(ring_slice) - math.pi / 2.0 + phase
+                pos[nid] = [radius * math.cos(angle) * 1.18, radius * math.sin(angle)]
+            cursor += len(ring_slice)
+            ring_idx += 1
+
+    # Unique undirected edges inside this component
+    comp_set = set(ordered)
     undirected_edges: set[tuple[str, str]] = set()
     for u, v in graph.edges():
-        if u != v:
+        if u != v and u in comp_set and v in comp_set:
             a, b = (u, v) if u < v else (v, u)
             undirected_edges.add((a, b))
 
-    # Pure-Python Fruchterman-Reingold force iterations (deterministic, fast for interactive graphs)
-    k = math.sqrt(1.0 / max(n, 1)) * 0.42
-    iterations = 45 if n <= 80 else 20
-    temp = 0.08
+    # Deterministic Fruchterman-Reingold force iterations with horizontal label aspect ratio
+    k = 1.28
+    iterations = 75 if m <= 80 else 35
+    temp = 0.35
 
     for _ in range(iterations):
         disp: dict[str, list[float]] = {nid: [0.0, 0.0] for nid in ordered}
 
-        # Repulsive forces between all pairs
-        for i in range(n):
+        # Repulsive forces (elliptical scaling gives extra room for horizontal node labels)
+        for i in range(m):
             u = ordered[i]
             ux, uy = pos[u]
-            for j in range(i + 1, n):
+            for j in range(i + 1, m):
                 v = ordered[j]
-                dx = ux - pos[v][0]
+                dx = (ux - pos[v][0]) * 0.82
                 dy = uy - pos[v][1]
                 dist = math.hypot(dx, dy) or 1e-4
                 force = (k * k) / dist
-                fx = (dx / dist) * force
+                fx = (dx / dist) * force * 1.22
                 fy = (dy / dist) * force
                 disp[u][0] += fx
                 disp[u][1] += fy
@@ -110,7 +146,7 @@ def _compute_deterministic_layout(graph: nx.MultiDiGraph) -> dict[str, tuple[flo
             dx = pos[u][0] - pos[v][0]
             dy = pos[u][1] - pos[v][1]
             dist = math.hypot(dx, dy) or 1e-4
-            force = (dist * dist) / max(k, 1e-4)
+            force = (dist * dist) / max(k * 1.15, 1e-4)
             fx = (dx / dist) * force
             fy = (dy / dist) * force
             disp[u][0] -= fx
@@ -118,10 +154,10 @@ def _compute_deterministic_layout(graph: nx.MultiDiGraph) -> dict[str, tuple[flo
             disp[v][0] += fx
             disp[v][1] += fy
 
-        # Gentle gravity toward center to prevent disconnected components from drifting away
+        # Gentle centering gravity
         for nid in ordered:
-            disp[nid][0] += (0.5 - pos[nid][0]) * 0.12
-            disp[nid][1] += (0.5 - pos[nid][1]) * 0.12
+            disp[nid][0] -= pos[nid][0] * 0.05
+            disp[nid][1] -= pos[nid][1] * 0.05
 
         for nid in ordered:
             dx, dy = disp[nid]
@@ -130,20 +166,101 @@ def _compute_deterministic_layout(graph: nx.MultiDiGraph) -> dict[str, tuple[flo
             pos[nid][0] += (dx / mag) * step
             pos[nid][1] += (dy / mag) * step
 
-        temp *= 0.93
+        temp *= 0.94
 
-    # Normalize into [0.10, 0.90] preserving aspect balance
-    xs = [p[0] for p in pos.values()]
-    ys = [p[1] for p in pos.values()]
+    # Deterministic elliptical minimum-spacing pass so no two nodes ever stack
+    min_rx = 1.25
+    min_ry = 0.90
+    for _ in range(36):
+        moved = False
+        for i in range(m):
+            u = ordered[i]
+            for j in range(i + 1, m):
+                v = ordered[j]
+                dx = pos[u][0] - pos[v][0]
+                dy = pos[u][1] - pos[v][1]
+                nx_d = dx / min_rx
+                ny_d = dy / min_ry
+                ellip_dist = math.hypot(nx_d, ny_d)
+                if ellip_dist < 1.0:
+                    if ellip_dist < 1e-4:
+                        angle = ((i * 7 + j * 13) % 360) * math.pi / 180.0
+                        ux_push, uy_push = math.cos(angle), math.sin(angle)
+                        overlap = 1.0
+                    else:
+                        ux_push = nx_d / ellip_dist
+                        uy_push = ny_d / ellip_dist
+                        overlap = 1.0 - ellip_dist
+                    push = overlap * 0.52
+                    pos[u][0] += ux_push * min_rx * push
+                    pos[u][1] += uy_push * min_ry * push
+                    pos[v][0] -= ux_push * min_rx * push
+                    pos[v][1] -= uy_push * min_ry * push
+                    moved = True
+        if not moved:
+            break
+
+    return pos
+
+
+def _compute_deterministic_layout(graph: nx.MultiDiGraph) -> dict[str, tuple[float, float]]:
+    """Compute deterministic, component-aware, collision-free [0.08, 0.92] 2D coordinates."""
+    nodes = sorted(graph.nodes())
+    n = len(nodes)
+    if n == 0:
+        return {}
+    if n == 1:
+        return {nodes[0]: (0.5, 0.5)}
+
+    undirected = graph.to_undirected()
+    components = [sorted(c) for c in nx.connected_components(undirected)]
+    components.sort(key=lambda c: (-len(c), c[0]))
+
+    # Lay out each connected component independently and shelf-pack them cleanly without overlap
+    comp_boxes: list[tuple[dict[str, list[float]], float, float]] = []
+    total_area = 0.0
+    for comp in components:
+        local = _layout_component(graph, comp)
+        xs = [p[0] for p in local.values()]
+        ys = [p[1] for p in local.values()]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        w = max(max_x - min_x, 0.9)
+        h = max(max_y - min_y, 0.7)
+        shifted = {nid: [p[0] - min_x, p[1] - min_y] for nid, p in local.items()}
+        comp_boxes.append((shifted, w, h))
+        total_area += (w + 1.4) * (h + 1.2)
+
+    target_row_w = max(math.sqrt(total_area) * 1.35, comp_boxes[0][1] + 0.1)
+    gap_x = 1.45
+    gap_y = 1.25
+    cursor_x = 0.0
+    cursor_y = 0.0
+    row_height = 0.0
+    packed: dict[str, list[float]] = {}
+
+    for shifted, w, h in comp_boxes:
+        if cursor_x > 0.0 and cursor_x + w > target_row_w:
+            cursor_x = 0.0
+            cursor_y += row_height + gap_y
+            row_height = 0.0
+        for nid, (lx, ly) in shifted.items():
+            packed[nid] = [cursor_x + lx, cursor_y + ly]
+        cursor_x += w + gap_x
+        row_height = max(row_height, h)
+
+    # Normalize into [0.08, 0.92] x [0.10, 0.90]
+    xs = [p[0] for p in packed.values()]
+    ys = [p[1] for p in packed.values()]
     min_x, max_x = min(xs), max(xs)
     min_y, max_y = min(ys), max(ys)
     span_x = max(max_x - min_x, 1e-4)
     span_y = max(max_y - min_y, 1e-4)
 
     result: dict[str, tuple[float, float]] = {}
-    for nid, (x, y) in pos.items():
-        nx_coord = 0.10 + ((x - min_x) / span_x) * 0.80 if max_x > min_x else 0.5
-        ny_coord = 0.12 + ((y - min_y) / span_y) * 0.76 if max_y > min_y else 0.5
+    for nid, (x, y) in packed.items():
+        nx_coord = 0.08 + ((x - min_x) / span_x) * 0.84 if max_x > min_x else 0.5
+        ny_coord = 0.10 + ((y - min_y) / span_y) * 0.80 if max_y > min_y else 0.5
         result[nid] = (round(nx_coord, 5), round(ny_coord, 5))
     return result
 
