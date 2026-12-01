@@ -39,13 +39,16 @@ Local-first SQLite memory for **Claude Code**, **Cursor**, and **MCP clients** w
 
 ## Why WikiGraph?
 
-Most agent memory layers fail on real software projects in one of three ways: **flat Markdown files** get silently overwritten, **vector RAG stores** retrieve outdated chunks without knowing what superseded what, and **enterprise graph servers** require running Docker/Neo4j plus paid LLM APIs just to remember project context.
+Most AI memory tools behave like an **unsupervised scratchpad** for your coding agent. WikiGraph behaves like an **auditable decision ledger** your agent cannot silently corrupt:
 
-WikiGraph treats engineering memory as an **auditable epistemic ledger** inside a single local `.db` file:
+1. **Agents cannot poison memory with hallucinations.** Every fact saved as a claim must include a word-for-word `verbatim_quote` from the source document. If the quote does not exist verbatim in the source, WikiGraph rejects it from live claims and routes it to an unverified `observations` staging queue (`INV-1`).
+2. **Agents cannot silently overwrite your architectural decisions.** Sources carry authority weights (`accepted_adr` = `95`, `code_doc` = `85`, `agent_note` = `35`). If an agent writes *"We use DuckDB"* during a chat while your ADR specifies PostgreSQL, WikiGraph blocks the overwrite and opens a ticket in the **Contradiction Inbox** for you to decide (`INV-7`).
+3. **Environments and history never get muddled.** Scoped qualifiers keep `env=prod -> PostgreSQL` and `env=analytics -> ClickHouse` side by side without false clashes (`INV-4`), while bi-temporal tracking lets you scrub back to what was true — and what the team knew — at any point in time (`INV-2`, `INV-3`).
+4. **Single SQLite file, zero extra API keys, full visual console.** No Docker, no Neo4j server, and no separate OpenAI billing just to run memory for Claude Code or Cursor — yet you still get an offline interactive graph UI, Time-Travel slider, Contradiction Inbox, and Obsidian Living Wiki in one local package.
 
-| Capability | Flat `MEMORY.md` / Vaults | Vector Memory (`Mem0`-style) | Server Graph DBs (`Neo4j` + API) | **WikiGraph Memory** |
+| Capability | Flat `MEMORY.md` / Vaults | Vector Memory (`Mem0`-style) | Server Graph DBs (`Graphiti`/Neo4j) | **WikiGraph Memory** |
 | :--- | :---: | :---: | :---: | :---: |
-| **Infrastructure** | Local files | Vector DB / Cloud | Graph DB daemon + LLM API | **Single SQLite file (WAL)** |
+| **Infrastructure** | Local files | Vector DB / Cloud | Graph DB server + LLM API | **Single SQLite file (WAL)** |
 | **Hallucination Guard** | None | None | Prompt-only | **Deterministic verbatim span check (`INV-1`)** |
 | **Temporal Model** | Latest edit wins | Timestamp metadata | Bi-temporal | **Bi-temporal + Fuzzy bounds (`2026 Q1`, `INV-3`)** |
 | **ADR / Authority Safety** | Agent overwrites text | Overwrites old fact | Auto-expires old edge | **Authority weights + Contradiction Inbox (`INV-7`)** |
