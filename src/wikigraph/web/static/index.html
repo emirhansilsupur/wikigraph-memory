@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WikiGraph Observatory</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar" role="banner">
+      <div class="brand">
+        <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="5" cy="12" r="3" fill="currentColor"></circle>
+          <circle cx="19" cy="6" r="3" fill="currentColor"></circle>
+          <circle cx="19" cy="18" r="3" fill="currentColor"></circle>
+          <path d="M7.8 10.9L16.2 7.1M7.8 13.1L16.2 16.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path>
+        </svg>
+        <span class="brand-name">WikiGraph Observatory</span>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="control-field">
+          <span class="field-label">Namespace</span>
+          <select id="namespace-select" aria-label="Select namespace"></select>
+        </label>
+
+        <form id="search-form" class="search-form" role="search">
+          <label class="visually-hidden" for="query-input">Filter graph claims</label>
+          <input
+            id="query-input"
+            type="search"
+            placeholder="Filter entities, predicates, statements..."
+            autocomplete="off"
+          >
+          <button type="submit" class="btn btn-secondary">Filter</button>
+          <button type="button" id="clear-query-btn" class="btn btn-ghost" hidden>Clear</button>
+        </form>
+
+        <div class="topbar-actions">
+          <span id="completeness-pill" class="pill pill-neutral" title="Deterministic epistemic completeness">
+            Checking...
+          </span>
+          <button type="button" id="inbox-jump-btn" class="btn btn-secondary">
+            Inbox <span id="inbox-badge" class="count-badge">0</span>
+          </button>
+          <button type="button" id="sync-wiki-btn" class="btn btn-primary" hidden>
+            Sync wiki
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="graph-stage" aria-label="Interactive Knowledge Graph">
+        <div class="stage-toolbar">
+          <div class="stage-metrics" id="graph-metrics" aria-live="polite">
+            Loading memory graph...
+          </div>
+          <div class="stage-tools">
+            <div class="legend" aria-label="Graph status legend">
+              <span class="legend-item"><span class="swatch swatch-active"></span>Active</span>
+              <span class="legend-item"><span class="swatch swatch-disputed"></span>Disputed</span>
+              <span class="legend-item"><span class="swatch swatch-superseded"></span>Superseded</span>
+            </div>
+            <div class="zoom-controls" role="group" aria-label="Graph zoom controls">
+              <button type="button" id="zoom-out-btn" class="btn btn-icon" aria-label="Zoom out">-</button>
+              <button type="button" id="zoom-reset-btn" class="btn btn-ghost btn-sm">Fit</button>
+              <button type="button" id="zoom-in-btn" class="btn btn-icon" aria-label="Zoom in">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="canvas-wrap" id="canvas-wrap">
+          <svg
+            id="graph-svg"
+            class="graph-svg"
+            role="img"
+            aria-label="Entity and claim knowledge graph"
+          >
+            <defs>
+              <marker id="arrow-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#0E5A8A"></path>
+              </marker>
+              <marker id="arrow-disputed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#B42318"></path>
+              </marker>
+              <marker id="arrow-superseded" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#7C8D9E"></path>
+              </marker>
+            </defs>
+            <g id="graph-viewport">
+              <g id="graph-edges"></g>
+              <g id="graph-nodes"></g>
+            </g>
+          </svg>
+
+          <div id="graph-empty" class="empty-overlay" hidden>
+            <p class="empty-title" id="graph-empty-title">No grounded claims at this point in time</p>
+            <p class="empty-body" id="graph-empty-body">
+              Move the bi-temporal sliders forward, switch overlap mode to plausible, or clear the active filter.
+            </p>
+          </div>
+        </div>
+
+        <section class="timetravel-deck" aria-label="Bi-temporal Time-Travel Controls">
+          <div class="deck-header">
+            <div class="deck-title-group">
+              <h2 class="deck-title">Bi-temporal time travel</h2>
+              <span class="deck-caption" id="as-of-readout">Live state (now)</span>
+            </div>
+
+            <div class="deck-toggles">
+              <label class="toggle-control">
+                <input type="checkbox" id="link-axes-checkbox" checked>
+                <span>Link valid &amp; known time</span>
+              </label>
+
+              <fieldset class="segmented" aria-label="Fuzzy date overlap mode">
+                <legend class="visually-hidden">Overlap mode</legend>
+                <label class="seg-option">
+                  <input type="radio" name="overlap-mode" value="plausible" checked>
+                  <span>Plausible</span>
+                </label>
+                <label class="seg-option">
+                  <input type="radio" name="overlap-mode" value="strict">
+                  <span>Strict</span>
+                </label>
+              </fieldset>
+
+              <button type="button" id="reset-now-btn" class="btn btn-secondary btn-sm">
+                Reset to now
+              </button>
+            </div>
+          </div>
+
+          <div class="sliders-grid">
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="valid-slider" class="axis-label axis-valid">Valid time (world state)</label>
+                <output id="valid-output" for="valid-slider" class="axis-value">Now</output>
+              </div>
+              <input
+                type="range"
+                id="valid-slider"
+                class="time-slider slider-valid"
+                min="0"
+                max="100"
+                step="1"
+                value="100"
+                aria-valuetext="Now"
+              >
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="known-slider" class="axis-label axis-known">Known time (system ledger)</label>
+                <output id="known-output" for="known-slider" class="axis-value">Now</output>
+              </div>
+              <input
+                type="range"
+                id="known-slider"
+                class="time-slider slider-known"
+                min="0"
+                max="100"
+                step="1"
+                value="100"
+                aria-valuetext="Now"
+              >
+            </div>
+          </div>
+
+          <div class="milestones-strip scroller" id="milestones-strip" aria-label="Timeline milestones"></div>
+        </section>
+      </section>
+
+      <aside class="side-panel" aria-label="Inspector and Contradiction Inbox">
+        <div class="panel-tabs" role="tablist" aria-label="Observatory views">
+          <button
+            type="button"
+            role="tab"
+            id="tab-inspector"
+            aria-selected="true"
+            aria-controls="panel-inspector"
+            class="tab-btn"
+          >
+            Inspector
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-markdown"
+            aria-selected="false"
+            aria-controls="panel-markdown"
+            class="tab-btn"
+          >
+            Wiki Markdown
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-inbox"
+            aria-selected="false"
+            aria-controls="panel-inbox"
+            class="tab-btn"
+          >
+            Conflicts <span id="tab-inbox-count" class="inline-count">0</span>
+          </button>
+        </div>
+
+        <div id="panel-inspector" role="tabpanel" aria-labelledby="tab-inspector" class="panel-body scroller">
+          <div class="panel-placeholder" id="inspector-empty">
+            <p class="placeholder-title">Select an entity node or claim edge</p>
+            <p class="placeholder-copy">
+              Click any node in the graph to inspect its grounded claims, verbatim source quotes, and chronological history, or click an edge to trace provenance.
+            </p>
+          </div>
+          <div id="inspector-content" hidden></div>
+        </div>
+
+        <div id="panel-markdown" role="tabpanel" aria-labelledby="tab-markdown" class="panel-body scroller" hidden>
+          <div class="panel-placeholder" id="markdown-empty">
+            <p class="placeholder-title">Living Wiki Markdown preview</p>
+            <p class="placeholder-copy">
+              Select an entity node in the graph to inspect the exact Obsidian-compatible Markdown compiled from the SQLite memory core.
+            </p>
+          </div>
+          <div id="markdown-content" hidden></div>
+        </div>
+
+        <div id="panel-inbox" role="tabpanel" aria-labelledby="tab-inbox" class="panel-body scroller" hidden>
+          <div class="inbox-toolbar">
+            <div class="inbox-filters" role="group" aria-label="Conflict status filter">
+              <button type="button" class="filter-chip is-active" data-conflict-filter="actionable">Open &amp; Proposed</button>
+              <button type="button" class="filter-chip" data-conflict-filter="all">All</button>
+              <button type="button" class="filter-chip" data-conflict-filter="resolved">Resolved</button>
+            </div>
+          </div>
+          <div id="inbox-list" class="inbox-list"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <dialog id="claim-trace-dialog" class="trace-dialog" closedby="any" aria-labelledby="trace-dialog-title">
+    <div class="dialog-header">
+      <h1 id="trace-dialog-title" class="dialog-title">Claim provenance trace</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-sm" autofocus>Close</button>
+      </form>
+    </div>
+    <div id="trace-dialog-body" class="dialog-body scroller"></div>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "wikigraph": {
+      "command": "/path/to/wikigraph/.venv/bin/wikigraph",
+      "args": [
+        "serve",
+        "--db",
+        "/path/to/project/.wikigraph/memory.db",
+        "--allow-namespace",
+        "my-project",
+        "--allow-source-type",
+        "agent_note",
+        "--allow-source-type",
+        "meeting_note",
+        "--agent-id",
+        "claude-code"
+      ],
+      "env": {
+        "WIKIGRAPH_PROVIDER": "heuristic"
+      }
+    }
+  }
+}
